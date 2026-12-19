@@ -4,8 +4,8 @@
 The country-days tracker bot (centralhardware/current_country_updater) calls it
 to put a "📍 <place>" line above a channel post's location hashtags:
 
-    POST /place   {"lat": 42.4247, "lon": 18.7712, "acc": 12, "text": "best croissant in town",
-                   "images": ["<base64 jpeg>", ...]}
+    POST /place   {"lat": 42.4247, "lon": 18.7712, "acc": 12, "text": "best croissant in town"}
+                  or multipart/form-data with the same fields plus up to 3 "image" JPEG files
     -> 200 {"place": "Senso pastry shop, Pjaca od Cirkula, Kotor Old Town"}
     -> 200 {"place": ""}     when it is not clearly a public place
 
@@ -17,6 +17,9 @@ Deciding that the spot is not home (night pings) and that the ping is fresh is
 the bot's job; this only describes. Same deployment as the proofreader
 (github.com/centralhardware/claude-proofread): private network, no auth, kept alive by a flock'd cron line.
 """
+import base64
+import email.parser
+import email.policy
 import json
 import math
 import os
@@ -127,14 +130,15 @@ def map_facts(lat: float, lon: float) -> dict:
     return facts
 
 
-def describe(lat: float, lon: float, acc, text: str = "", images: list | None = None) -> str:
+def describe(lat: float, lon: float, acc, text: str = "", images: list[bytes] | None = None) -> str:
     facts = map_facts(lat, lon)
     if not facts["nearby"] and not facts["address"]:
         return ""
     payload = {"gps": {"lat": lat, "lon": lon, "accuracy_m": acc}, **facts}
     if text:
         payload["post_text"] = text
-    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
+    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                            "data": base64.b64encode(b).decode()}}
                for b in (images or [])[:MAX_IMAGES]]
     content.append({"type": "text", "text": json.dumps(payload, ensure_ascii=False)})
     data = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
@@ -153,6 +157,21 @@ def describe(lat: float, lon: float, acc, text: str = "", images: list | None = 
     return place[:80]
 
 
+def parse_multipart(ctype: str, raw: bytes) -> tuple[dict, list[bytes]]:
+    """Form fields as a dict, plus the bytes of every "image" file part."""
+    msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        f"Content-Type: {ctype}\r\n\r\n".encode() + raw)
+    fields, images = {}, []
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        data = part.get_payload(decode=True) or b""
+        if name == "image":
+            images.append(data)
+        elif name:
+            fields[name] = data.decode("utf-8", "replace")
+    return fields, images
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code: int, body: dict):
         data = json.dumps(body, ensure_ascii=False).encode()
@@ -169,14 +188,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/place":
             return self._send(404, {"error": "not found"})
         try:
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            ctype = self.headers.get("Content-Type", "")
+            if ctype.startswith("multipart/form-data"):
+                body, images = parse_multipart(ctype, raw)
+            else:
+                body, images = json.loads(raw), []
             lat, lon = float(body["lat"]), float(body["lon"])
             assert -90 <= lat <= 90 and -180 <= lon <= 180
             acc = body.get("acc")
+            acc = int(float(acc)) if acc not in (None, "") else None
             text = str(body.get("text") or "").strip()[:1000]
-            images = [str(b) for b in (body.get("images") or [])][:MAX_IMAGES]
+            images = images[:MAX_IMAGES]
         except Exception:
-            return self._send(400, {"error": 'expected {"lat": .., "lon": .., "acc"?: metres, "text"?: post text, "images"?: [base64 jpeg]}'})
+            return self._send(400, {"error": 'expected JSON {"lat", "lon", "acc"?, "text"?}, or multipart with those fields and "image" JPEG files'})
         try:
             place = describe(lat, lon, acc, text, images)
         except Exception as e:
