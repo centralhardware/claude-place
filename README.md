@@ -26,3 +26,7 @@ To keep it running with cron:
 ```
 * * * * * /usr/bin/flock -n /tmp/place-server.lock /usr/bin/systemd-cat -t claude-place /usr/bin/python3 /path/to/place-server.py
 ```
+
+## License
+
+AGPL-3.0, see [LICENSE](LICENSE).
