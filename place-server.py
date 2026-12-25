@@ -36,6 +36,10 @@ PORT = int(os.environ.get("PLACE_PORT", "8788"))
 MODEL = os.environ.get("PLACE_MODEL", "sonnet")
 UA = "place-describer/1.0"
 RADIUS_M = 120
+# Photon measures to a feature's centre, so a large venue drops out while you stand at its door.
+# These are asked for separately, further out, and kept when their outline is within RADIUS_M.
+VENUE_TAGS = ("shop:mall", "amenity:marketplace", "leisure:park", "tourism:attraction", "tourism:museum")
+VENUE_SEARCH_M = 500
 TIMEOUT = 60
 SLOTS = threading.BoundedSemaphore(2)
 
@@ -52,6 +56,12 @@ SYSTEM = (
     "a post naming a venue points to that venue if it is in the data), even if it is a bit farther away, "
     "as long as it is still plausible given the GPS accuracy. Never take a name from post_text that is "
     "not in the map data. "
+    "A street is where the person walks, not the place: when a venue in the data is plausible, name the venue "
+    "alone, not the street with the venue as a landmark. Stops and signs named after a venue point to that venue. "
+    "For a large venue distance_m is to its outline, so it can be the answer even from just outside. "
+    "When post_text tells of an outing or a purchase that such a venue would host, answer with that venue rather "
+    "than the neighbourhood: a photo taken on the pavement outside does not count against it. "
+    "Never put a street name after a venue's name. "
     "Only public places count: cafes, restaurants, bars, shops, malls, markets, museums, galleries, "
     "theatres, cinemas, parks, beaches, viewpoints, squares, monuments, churches, stations, airports, "
     "libraries, coworkings, gyms, hotels' public areas. "
@@ -103,23 +113,43 @@ def _dist(lat1, lon1, lat2, lon2) -> int:
     return round(12_742_000 * math.asin(math.sqrt(a)))
 
 
+def _photon(lat: float, lon: float, radius_m: int, limit: int, tags: tuple = ()) -> list[dict]:
+    q = urllib.parse.urlencode({"lat": lat, "lon": lon, "limit": limit, "radius": radius_m / 1000,
+                                "osm_tag": tags}, doseq=True)
+    found = _get(f"https://photon.komoot.io/reverse?{q}").get("features", [])
+    return [f for f in found if f.get("properties", {}).get("name")]
+
+
+def _feature(f: dict, distance_m: int) -> dict:
+    p = f["properties"]
+    return {"name": p["name"], "kind": f"{p.get('osm_key')}={p.get('osm_value')}",
+            "street": p.get("street"), "district": p.get("district"), "distance_m": distance_m}
+
+
+def _outline_dist(lat: float, lon: float, extent: list) -> int:
+    """Metres to a feature's bounding box [west, north, east, south]; 0 inside it."""
+    west, north, east, south = extent
+    return _dist(lat, lon, min(max(lat, south), north), min(max(lon, west), east))
+
+
 def map_facts(lat: float, lon: float) -> dict:
-    """Nearby named POIs (Photon) and the address (Nominatim). Either may fail; the other still helps."""
+    """Nearby named POIs and large venues (Photon) and the address (Nominatim). Any may fail; the rest still help."""
     facts: dict = {"nearby": [], "address": None}
+    found = {}
     try:
-        q = urllib.parse.urlencode({"lat": lat, "lon": lon, "limit": 12, "radius": RADIUS_M / 1000})
-        for f in _get(f"https://photon.komoot.io/reverse?{q}").get("features", []):
-            p = f.get("properties", {})
-            if not p.get("name"):
-                continue
+        for f in _photon(lat, lon, RADIUS_M, 12):
             flon, flat = f["geometry"]["coordinates"]
-            facts["nearby"].append({
-                "name": p["name"], "kind": f"{p.get('osm_key')}={p.get('osm_value')}",
-                "street": p.get("street"), "district": p.get("district"),
-                "distance_m": _dist(lat, lon, flat, flon),
-            })
+            found[f["properties"].get("osm_type"), f["properties"].get("osm_id")] = _feature(f, _dist(lat, lon, flat, flon))
     except Exception as e:
         print(f"photon failed: {e}", file=sys.stderr, flush=True)
+    try:
+        for f in _photon(lat, lon, VENUE_SEARCH_M, 20, VENUE_TAGS):
+            extent = f["properties"].get("extent")
+            if extent and (d := _outline_dist(lat, lon, extent)) <= RADIUS_M:
+                found[f["properties"].get("osm_type"), f["properties"].get("osm_id")] = _feature(f, d)
+    except Exception as e:
+        print(f"photon venues failed: {e}", file=sys.stderr, flush=True)
+    facts["nearby"] = sorted(found.values(), key=lambda x: x["distance_m"])
     try:
         q = urllib.parse.urlencode({"format": "jsonv2", "lat": lat, "lon": lon, "zoom": 18})
         n = _get(f"https://nominatim.openstreetmap.org/reverse?{q}")

@@ -9,7 +9,7 @@ POST /place  {"lat": 42.4247, "lon": 18.7712, "acc": 12}
 GET /health
 ```
 
-How it works: [Photon](https://photon.komoot.io) supplies the named OpenStreetMap features within 120 m, and [Nominatim](https://nominatim.org) supplies the address. Claude (no tools, MCP, plugins or settings) picks the most likely feature and writes one line of at most 60 characters. It never invents a name. Residential or uncertain spots return an empty string.
+How it works: [Photon](https://photon.komoot.io) supplies the named OpenStreetMap features within 120 m (large venues such as malls, markets and parks count when their outline is that close), and [Nominatim](https://nominatim.org) supplies the address. Claude (no tools, MCP, plugins or settings) picks the most likely feature and writes one line of at most 60 characters. It never invents a name. Residential or uncertain spots return an empty string.
 
 It was built for [current_country_updater](https://github.com/centralhardware/current_country_updater), which adds a 📍 line to channel posts.
 
