@@ -5,7 +5,8 @@ The country-days tracker bot (centralhardware/current_country_updater) calls it
 to put a "📍 <place>" line above a channel post's location hashtags:
 
     POST /place   {"lat": 42.4247, "lon": 18.7712, "acc": 12, "text": "best croissant in town"}
-                  or multipart/form-data with the same fields plus up to 3 "image" JPEG files
+                  optionally "recent": [{"text", "place", "minutes_ago", "distance_m"}], the previous posts
+                  or multipart/form-data with the same fields ("recent" as a JSON string) plus up to 3 "image" JPEG files
     -> 200 {"place": "Senso pastry shop, Pjaca od Cirkula, Kotor Old Town"}
     -> 200 {"place": ""}     when it is not clearly a public place
 
@@ -59,6 +60,11 @@ SYSTEM = (
     "A street is where the person walks, not the place: when a venue in the data is plausible, name the venue "
     "alone, not the street with the venue as a landmark. Stops and signs named after a venue point to that venue. "
     "For a large venue distance_m is to its outline, so it can be the answer even from just outside. "
+    "The data may carry recent_posts: the previous posts, the place each one got, how long ago it was and how far "
+    "from here. People often post several times from one venue, so when the current post fits the same venue and "
+    "distance_m is within what the GPS accuracy allows, prefer that venue and name it the same way, even if it is "
+    "not among the map features. It is only a hint: the current photos, post_text and position win when they point "
+    "elsewhere, and a recent place that is too far away says nothing. "
     "When post_text tells of an outing or a purchase that such a venue would host, answer with that venue rather "
     "than the neighbourhood: a photo taken on the pavement outside does not count against it. "
     "Never put a street name after a venue's name. "
@@ -98,6 +104,7 @@ ARGS = [
     "--verbose",
 ]
 MAX_IMAGES = 3
+MAX_RECENT = 3
 
 
 def _get(url: str) -> dict:
@@ -160,13 +167,16 @@ def map_facts(lat: float, lon: float) -> dict:
     return facts
 
 
-def describe(lat: float, lon: float, acc, text: str = "", images: list[bytes] | None = None) -> str:
+def describe(lat: float, lon: float, acc, text: str = "", images: list[bytes] | None = None,
+             recent: list[dict] | None = None) -> str:
     facts = map_facts(lat, lon)
     if not facts["nearby"] and not facts["address"]:
         return ""
     payload = {"gps": {"lat": lat, "lon": lon, "accuracy_m": acc}, **facts}
     if text:
         payload["post_text"] = text
+    if recent:
+        payload["recent_posts"] = recent
     content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                             "data": base64.b64encode(b).decode()}}
                for b in (images or [])[:MAX_IMAGES]]
@@ -185,6 +195,14 @@ def describe(lat: float, lon: float, acc, text: str = "", images: list[bytes] | 
     text = (result.get("result") or "").strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     place = str(json.loads(text).get("place") or "").strip()
     return place[:80]
+
+
+def parse_recent(value) -> list[dict]:
+    """The previous posts, from a list or its JSON string; only the known fields of posts that got a place."""
+    posts = json.loads(value) if isinstance(value, str) and value.strip() else value or []
+    return [{"text": str(p.get("text") or "")[:300], "place": str(p["place"])[:80],
+             "minutes_ago": int(p["minutes_ago"]), "distance_m": int(p["distance_m"])}
+            for p in posts[-MAX_RECENT:] if p.get("place")]
 
 
 def parse_multipart(ctype: str, raw: bytes) -> tuple[dict, list[bytes]]:
@@ -230,14 +248,15 @@ class Handler(BaseHTTPRequestHandler):
             acc = int(float(acc)) if acc not in (None, "") else None
             text = str(body.get("text") or "").strip()[:1000]
             images = images[:MAX_IMAGES]
+            recent = parse_recent(body.get("recent"))
         except Exception:
-            return self._send(400, {"error": 'expected JSON {"lat", "lon", "acc"?, "text"?}, or multipart with those fields and "image" JPEG files'})
+            return self._send(400, {"error": 'expected JSON {"lat", "lon", "acc"?, "text"?, "recent"?}, or multipart with those fields and "image" JPEG files'})
         try:
-            place = describe(lat, lon, acc, text, images)
+            place = describe(lat, lon, acc, text, images, recent)
         except Exception as e:
             print(f"place failed: {e}", file=sys.stderr, flush=True)
             return self._send(502, {"error": str(e)[:300]})
-        print(f"{self.client_address[0]}: {lat:.5f},{lon:.5f} ±{acc} {' +text' if text else ''}{f' +{len(images)} img' if images else ''} -> {place!r}", flush=True)
+        print(f"{self.client_address[0]}: {lat:.5f},{lon:.5f} ±{acc} {' +text' if text else ''}{f' +{len(images)} img' if images else ''}{f' +{len(recent)} recent' if recent else ''} -> {place!r}", flush=True)
         self._send(200, {"place": place})
 
     def log_message(self, fmt, *args):

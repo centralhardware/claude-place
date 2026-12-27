@@ -13,6 +13,8 @@ How it works: [Photon](https://photon.komoot.io) supplies the named OpenStreetMa
 
 It was built for [current_country_updater](https://github.com/centralhardware/current_country_updater), which adds a 📍 line to channel posts.
 
+Optional fields: `text` (the post's text), up to 3 `image` JPEG files (multipart), and `recent`, the previous posts as `[{"text", "place", "minutes_ago", "distance_m"}]`. Recent posts are a hint for a series posted from one venue; the current post and position win.
+
 ## Run
 
 ```sh
