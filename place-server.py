@@ -8,6 +8,8 @@ to put a "📍 <place>" line above a channel post's location hashtags:
                   optionally "recent": [{"text", "place", "minutes_ago", "distance_m"}], the previous posts
                   or multipart/form-data with the same fields ("recent" as a JSON string) plus up to 3 "image" JPEG files
     -> 200 {"place": "Senso pastry shop, Pjaca od Cirkula, Kotor Old Town"}
+    -> 200 {"place": "Jalan Gading, Bukit Bintang", "street": true}   a street: a search by name finds some
+                             point along it, so a caller that wants the spot itself should link the coordinates
     -> 200 {"place": ""}     when it is not clearly a public place
 
 Map facts come from OpenStreetMap (Photon for the nearby named POIs, Nominatim
@@ -54,6 +56,8 @@ RADIUS_M = 120
 # These are asked for separately, further out, and kept when their outline is within RADIUS_M.
 VENUE_TAGS = ("shop:mall", "amenity:marketplace", "leisure:park", "tourism:attraction", "tourism:museum")
 VENUE_SEARCH_M = 500
+# highway=* values that are a point of their own, not a street.
+NOT_STREETS = ("bus_stop", "platform", "rest_area", "services")
 TIMEOUT = 60
 SLOTS = threading.BoundedSemaphore(2)
 
@@ -222,11 +226,21 @@ def map_facts(lat: float, lon: float) -> dict:
     return facts
 
 
+def is_street(place: str, facts: dict) -> bool:
+    """Whether the line names a street in the map data, and not a venue that shares its name."""
+    address = facts["address"] or {}
+    named = [(f["name"], f["kind"]) for f in facts["nearby"]] + [(address.get("top_hit"), address.get("kind"))]
+    name = place.split(",")[0].strip().casefold()
+    kinds = [kind.partition("=")[::2] for n, kind in named if n and kind and n.casefold() == name]
+    return bool(kinds) and all(key == "highway" and value not in NOT_STREETS for key, value in kinds)
+
+
 def describe(lat: float, lon: float, acc, text: str = "", images: list[bytes] | None = None,
-             recent: list[dict] | None = None) -> str:
+             recent: list[dict] | None = None) -> tuple[str, bool]:
+    """The place's line, and whether it is a street."""
     facts = map_facts(lat, lon)
     if not facts["nearby"] and not facts["address"]:
-        return ""
+        return "", False
     payload = {"gps": {"lat": lat, "lon": lon, "accuracy_m": acc}, **facts}
     if text:
         payload["post_text"] = text
@@ -236,7 +250,8 @@ def describe(lat: float, lon: float, acc, text: str = "", images: list[bytes] | 
                                             "data": base64.b64encode(b).decode()}}
                for b in (images or [])[:MAX_IMAGES]]
     content.append({"type": "text", "text": json.dumps(payload, ensure_ascii=False)})
-    return parse_place(run_claude(ARGS, content))[:80]
+    place = parse_place(run_claude(ARGS, content))[:80]
+    return place, is_street(place, facts)
 
 
 def run_claude(args: list[str], content: list[dict]) -> str:
@@ -364,12 +379,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, {"error": 'expected JSON {"lat", "lon", "acc"?, "text"?, "recent"?}, or multipart with those fields and "image" JPEG files'})
         try:
-            place = describe(lat, lon, acc, text, images, recent)
+            place, street = describe(lat, lon, acc, text, images, recent)
         except Exception as e:
             print(f"place failed: {e}", file=sys.stderr, flush=True)
             return self._send(502, {"error": str(e)[:300]})
-        print(f"{self.client_address[0]}: {lat:.5f},{lon:.5f} ±{acc} {' +text' if text else ''}{f' +{len(images)} img' if images else ''}{f' +{len(recent)} recent' if recent else ''} -> {place!r}", flush=True)
-        self._send(200, {"place": place})
+        print(f"{self.client_address[0]}: {lat:.5f},{lon:.5f} ±{acc} {' +text' if text else ''}{f' +{len(images)} img' if images else ''}{f' +{len(recent)} recent' if recent else ''} -> {place!r}{' (street)' if street else ''}", flush=True)
+        self._send(200, {"place": place, **({"street": True} if street else {})})
 
     def log_message(self, fmt, *args):
         pass

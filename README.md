@@ -5,6 +5,7 @@ Given a GPS fix, this service returns a short description of the public place yo
 ```
 POST /place  {"lat": 42.4247, "lon": 18.7712, "acc": 12}
 -> 200 {"place": "Senso pastry shop, Kotor Old Town"}
+-> 200 {"place": "Jalan Gading, Bukit Bintang", "street": true}   # a street: link the coordinates, not the name
 -> 200 {"place": ""}        # not clearly a public place
 POST /mentions  {"text": "coffee at Senso, then a walk", "locality": "Kotor", "country": "Montenegro"}
 -> 200 {"mentions": [{"text": "Senso", "query": "Senso, Kotor, Montenegro"}]}
